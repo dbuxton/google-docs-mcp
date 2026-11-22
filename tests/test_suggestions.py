@@ -329,7 +329,7 @@ class ReadingSuggestionsTest(DocsTestCase):
         self.assertNotIn("suggestion_ids", result)
         self.assertNotIn("note", result)
         self.assertEqual(
-            result["paragraphs"][0], {"text": PLAIN, "style": "NORMAL_TEXT", "start": 1, "end": 43}
+            result["paragraphs"][0], {"index": 0, "text": PLAIN, "style": "NORMAL_TEXT", "start": 1, "end": 43}
         )
 
     def test_a_paragraph_a_suggestion_deletes_reads_as_empty_but_is_flagged(self):

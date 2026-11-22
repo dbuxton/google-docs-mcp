@@ -222,3 +222,49 @@ class EditingTablesTest(DocsTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SettingParagraphTextTest(DocsTestCase):
+    def setUp(self):
+        super().setUp()
+        # Paragraphs: 0 "Intro", 1 "Q", 2 "" (empty cell), 3 "Old", 4 "Keep".
+        self.serve(DocBuilder().paragraph("Intro").table([["Q", ""], ["Old", "Keep"]]).build())
+        self.reply({"replies": [{}]})
+
+    def test_docs_get_numbers_paragraphs(self):
+        paragraphs = docs_edit.get(DOC_ID)["paragraphs"]
+
+        self.assertEqual([p["index"] for p in paragraphs], [0, 1, 2, 3, 4])
+        self.assertEqual(paragraphs[2]["text"], "")
+
+    def test_fills_an_empty_cell(self):
+        result = docs_edit.set_paragraph_text(DOC_ID, 2, "Answer", expect_text="")
+
+        requests = self.requests()
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["insertText"]["text"], "Answer")
+        self.assertEqual(result["replaced"], "")
+
+    def test_replaces_existing_text(self):
+        docs_edit.set_paragraph_text(DOC_ID, 3, "New")
+
+        insert, delete = self.requests()
+        start = insert["insertText"]["location"]["index"]
+        self.assertEqual(
+            delete["deleteContentRange"]["range"],
+            {"startIndex": start + 3, "endIndex": start + 3 + 3},
+        )
+
+    def test_suggest_mode_is_passed_through(self):
+        self.reply({"suggestionResponses": [{"createdSuggestionIds": ["s1"]}], "replies": [{}]})
+
+        result = docs_edit.set_paragraph_text(DOC_ID, 2, "Answer", suggest=True)
+
+        self.assertEqual(self.body()["writeControl"], {"writeMode": "SUGGEST"})
+        self.assertEqual(result["suggestion_ids"], ["s1"])
+
+    def test_stale_index_is_refused(self):
+        with self.assertRaises(ValueError):
+            docs_edit.set_paragraph_text(DOC_ID, 3, "x", expect_text="Something else")
+        with self.assertRaises(ValueError):
+            docs_edit.set_paragraph_text(DOC_ID, 99, "x")

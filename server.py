@@ -12,7 +12,7 @@ Text edits can instead record their change as a suggestion
 
 Tools:
   Editing:  docs_get, docs_search_replace, docs_insert_after,
-            docs_insert_before, docs_delete_paragraph, docs_append,
+            docs_insert_before, docs_set_paragraph_text, docs_delete_paragraph, docs_append,
             docs_batch_replace
   Advanced: docs_get_raw, docs_advanced_edit
   Suggestions: docs_list_suggestions, docs_review_suggestions
@@ -71,6 +71,7 @@ TOOLS, with their exact parameter names (name=value is the default):
     docs_search_replace(doc_id, find, replace, occurrence=1, regex=False, suggest=False)
     docs_insert_after(doc_id, anchor, text, rich=True, suggest=False)
     docs_insert_before(doc_id, anchor, text, rich=True, suggest=False)
+    docs_set_paragraph_text(doc_id, paragraph, text, expect_text=None, rich=False, suggest=False)   by docs_get index; fills EMPTY paragraphs/cells
     docs_delete_paragraph(doc_id, anchor, suggest=False)
     docs_append(doc_id, text, rich=True, suggest=False)
     docs_batch_replace(doc_id, replacements_json, suggest=False)   atomic, one API call
@@ -417,6 +418,38 @@ def docs_insert_before(
         (and, when suggest=True, suggested and suggestion_ids, the suggestions created)
     """
     result = docs_edit.insert_before(doc_id, anchor, text, rich=rich, suggest=suggest)
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool
+def docs_set_paragraph_text(
+    doc_id: str, paragraph: int, text: str, expect_text: str | None = None,
+    rich: bool = False, suggest: bool = False,
+) -> str:
+    """
+    Set the text of one paragraph by position, including an EMPTY paragraph.
+
+    The anchor tools need existing text to match, so they cannot write into a blank
+    line or an empty table cell. Address the paragraph by the "index" docs_get gives it
+    (0-based; table cells appear there too, with "table_cell"). Existing text is replaced.
+    Indices shift when paragraphs are added or removed: re-read with docs_get after
+    structural edits, or pass expect_text to fail safely if the paragraph has changed.
+
+    Args:
+        doc_id:      Google Doc ID
+        paragraph:   The "index" of the paragraph in docs_get's paragraphs list
+        text:        Text to put in the paragraph
+        expect_text: Optional current text the paragraph must have (use "" for an empty one)
+        rich:        If True, interpret simple markdown-like formatting (default False: literal)
+        suggest:     If True, record the change as a suggestion instead of editing the text
+
+    Returns:
+        JSON with: ok, paragraph, replaced (previous text), at_index
+        (and, when suggest=True, suggested and suggestion_ids, the suggestions created)
+    """
+    result = docs_edit.set_paragraph_text(
+        doc_id, paragraph, text, expect_text=expect_text, rich=rich, suggest=suggest
+    )
     return json.dumps(result, indent=2)
 
 

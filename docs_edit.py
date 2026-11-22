@@ -42,7 +42,7 @@ Legacy GOOGLE_DRIVE_MCP_* env var aliases still work.
 
 Python API:
     from docs_edit import get, get_raw, advanced_edit,
-                          search_replace, insert_after, insert_before,
+                          search_replace, insert_after, insert_before, set_paragraph_text,
                           delete_paragraph, append, batch_replace,
                           list_suggestions, review_suggestions, convert_to_google_doc,
                           add_comment,
@@ -961,7 +961,7 @@ def get(doc_id: str) -> dict:
         {
           "title": "Document Title",
           "paragraphs": [
-            {"text": "...", "style": "HEADING_1", "start": 0, "end": 45}
+            {"index": 0, "text": "...", "style": "HEADING_1", "start": 0, "end": 45}
           ],
           "plain_text": "full document text..."
         }
@@ -979,8 +979,8 @@ def get(doc_id: str) -> dict:
     paragraphs = _extract_paragraphs(doc)
     items = []
     suggestion_ids: list[str] = []
-    for p in paragraphs:
-        item = _describe_paragraph(p)
+    for number, p in enumerate(paragraphs):
+        item = {"index": number, **_describe_paragraph(p)}
         if p.cell:
             table, row, column = p.cell
             item["table_cell"] = {"table": table, "row": row, "column": column}
@@ -1210,6 +1210,56 @@ def insert_before(
         "ok": True,
         "inserted_before": target.text[:80],
         "at_index": insert_index,
+        "rich": rich,
+        "inserted_text": inserted_text[:200],
+        **_suggestion_fields(result, suggest, requests),
+    }
+
+
+def set_paragraph_text(
+    doc_id: str, paragraph: int, text: str, expect_text: str | None = None,
+    rich: bool = False, suggest: bool = False,
+) -> dict:
+    """
+    Set the text of one paragraph, addressed by its "index" in docs_get's paragraphs list.
+
+    Needs no text to match, so it works on empty paragraphs: a blank line, or an empty
+    table cell (cells hold paragraphs too). Existing text is replaced.
+    `expect_text`, when given, must equal the paragraph's current text, so a stale index
+    fails instead of editing the wrong paragraph.
+    With suggest=True the change is recorded as a suggestion instead of an edit.
+    """
+    service = _get_service("docs", "v1")
+    doc = _get_document(service, doc_id)
+    paragraphs = _extract_paragraphs(doc)
+    if not 0 <= paragraph < len(paragraphs):
+        raise ValueError(
+            f"No paragraph {paragraph}: the document has {len(paragraphs)} (0-based, as in docs_get)."
+        )
+    target = paragraphs[paragraph]
+    if expect_text is not None and expect_text != target.text:
+        raise ValueError(
+            f"Paragraph {paragraph} reads {target.text[:80]!r}, not {expect_text[:80]!r}: "
+            "the document has changed, so re-read it with docs_get."
+        )
+
+    requests, inserted_text = _build_insert_requests(target.start, text, rich=rich)
+    # Insert first, then remove what was there before (up to the closing newline).
+    old_end = target.end - 1
+    if any(run.live and run.text.strip("\n") for run in target.runs):
+        shift = _utf16_len(inserted_text)
+        requests.append({
+            "deleteContentRange": {
+                "range": {"startIndex": target.start + shift, "endIndex": old_end + shift}
+            }
+        })
+    result = _batch_update(service, doc_id, requests, suggest)
+
+    return {
+        "ok": True,
+        "paragraph": paragraph,
+        "replaced": target.text,
+        "at_index": target.start,
         "rich": rich,
         "inserted_text": inserted_text[:200],
         **_suggestion_fields(result, suggest, requests),

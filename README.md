@@ -255,6 +255,15 @@ docs_insert_before(
 
 ---
 
+#### `docs_set_paragraph_text(doc_id, paragraph, text, expect_text, rich, suggest)`
+Set one paragraph's text by its `index` in `docs_get`, **including an empty one** (a blank line or empty table cell, which anchor tools can't match). Existing text is replaced. Pass `expect_text` to fail safely if indices have shifted.
+
+```
+docs_set_paragraph_text(doc_id="...", paragraph=42, text="Agreed", expect_text="", suggest=true)
+```
+
+---
+
 #### `docs_delete_paragraph(doc_id, anchor, suggest)`
 Delete all paragraphs containing `anchor` text (case-insensitive), including ones in tables. Docs won't delete the closing newline of the last paragraph of the document or of a table cell, or of one directly before a table or section break; those paragraphs are emptied rather than removed.
 
