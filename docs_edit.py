@@ -2932,3 +2932,286 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# --- Finding documents: by folder, by date ------------------------------------
+
+DOCX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+# What list_docs returns with include_office_files: the files docs_get can read.
+READABLE_MIME_TYPES = (GOOGLE_DOC_MIME_TYPE, DOCX_MIME_TYPE, "application/msword", PDF_MIME_TYPE)
+LIST_FIELDS = "id,name,mimeType,modifiedTime,createdTime,webViewLink,parents"
+MAX_LIST_LIMIT = 1000
+MAX_SUBFOLDERS = 500
+PARENTS_PER_QUERY = 40  # keeps each Drive query well under its length limit
+_DRIVE_ID = re.compile(r"^[A-Za-z0-9_-]{15,}$")
+_FOLDER_URL_ID = re.compile(r"(?:/folders/|[?&]id=)([A-Za-z0-9_-]+)")
+
+
+def _quote(value: str) -> str:
+    """A string literal for a Drive query: single-quoted, with \\ and ' escaped."""
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def _rfc3339(value: str, name: str) -> str:
+    """
+    Turn "2026-11-29", "2026-11-29 14:00", "2026-11-29T14:00:00+01:00" or "...Z" into
+    the UTC RFC 3339 time Drive's query wants. A date alone means its start, 00:00 UTC;
+    a time with no zone is read as UTC.
+    """
+    from datetime import datetime, timezone
+
+    text = value.strip()
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00").replace(" ", "T", 1))
+    except ValueError:
+        raise ValueError(
+            f'{name}="{value}" is not a date. Use YYYY-MM-DD, or a time like '
+            "2026-11-29T14:00:00Z or 2026-11-29T14:00:00+01:00."
+        ) from None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _folder_summary(folder: dict) -> dict:
+    return {
+        "id": folder["id"],
+        "name": folder["name"],
+        "webViewLink": folder.get("webViewLink")
+        or f"https://drive.google.com/drive/folders/{folder['id']}",
+    }
+
+
+def _list_all(drive, q: str, fields: str, limit: int, **extra) -> tuple[list, bool]:
+    """Every file matching q, up to limit; and whether more were left out."""
+    files: list = []
+    page_token = None
+    while True:
+        response = drive.files().list(
+            q=q,
+            pageSize=min(max(limit - len(files), 1), 100),
+            fields=f"nextPageToken,files({fields})",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+            pageToken=page_token,
+            **extra,
+        ).execute()
+        files.extend(response.get("files", []))
+        page_token = response.get("nextPageToken")
+        if len(files) >= limit:
+            return files[:limit], bool(page_token) or len(files) > limit
+        if not page_token:
+            return files, False
+
+
+def _folders_named(drive, name: str, limit: int) -> list:
+    """Folders called exactly `name`, or failing that, folders whose name contains it."""
+    base = f"mimeType='{FOLDER_MIME_TYPE}' and trashed=false"
+    fields = "id,name,webViewLink,modifiedTime,parents,driveId"
+    for test in (f"name = {_quote(name)}", f"name contains {_quote(name)}"):
+        folders, _ = _list_all(
+            drive, f"{base} and {test}", fields, limit,
+            corpora="allDrives", orderBy="modifiedTime desc",
+        )
+        if folders:
+            return folders
+    return []
+
+
+def _with_parent_names(drive, folders: list) -> list:
+    """Each folder's summary plus the name of the folder it sits in, to tell same-named ones apart."""
+    names: dict = {}
+    result = []
+    for folder in folders:
+        entry = _folder_summary(folder)
+        entry["modifiedTime"] = folder.get("modifiedTime")
+        parent = (folder.get("parents") or [None])[0]
+        if parent:
+            if parent not in names:
+                try:
+                    names[parent] = drive.files().get(
+                        fileId=parent, fields="name", supportsAllDrives=True
+                    ).execute().get("name")
+                except Exception:  # a parent we cannot see (e.g. someone else's My Drive)
+                    names[parent] = None
+            entry["parent"] = names[parent]
+        result.append(entry)
+    return result
+
+
+def _resolve_folder(drive, folder: str) -> dict:
+    """A folder from its ID, its Drive URL or its name. A name must match exactly one folder."""
+    text = folder.strip()
+    match = _FOLDER_URL_ID.search(text)
+    candidate = match.group(1) if match else text
+    if match or _DRIVE_ID.match(candidate):
+        try:
+            found = drive.files().get(
+                fileId=candidate,
+                fields="id,name,mimeType,webViewLink,driveId",
+                supportsAllDrives=True,
+            ).execute()
+        except Exception:
+            if match:
+                raise ValueError(
+                    f"Cannot open the folder in that link ({candidate}): it does not exist "
+                    "or the signed-in Google account cannot see it."
+                ) from None
+            found = None  # not an ID after all: try it as a name
+        if found:
+            if found.get("mimeType") != FOLDER_MIME_TYPE:
+                raise ValueError(f'"{found["name"]}" ({candidate}) is a file, not a folder.')
+            return found
+
+    folders = _folders_named(drive, text, 10)
+    if not folders:
+        raise ValueError(
+            f'No folder called "{text}" was found. Use docs_find_folders to search for it, '
+            "or pass the folder's ID or link."
+        )
+    exact = [f for f in folders if f["name"] == text]
+    if len(exact) == 1 or len(folders) == 1:
+        return (exact or folders)[0]
+    candidates = _with_parent_names(drive, exact or folders)
+    raise ValueError(
+        f'{len(candidates)} folders match "{text}". Pass the ID of the one you mean as folder: '
+        + json.dumps(candidates)
+    )
+
+
+def _subfolders(drive, root_id: str) -> tuple[list, bool]:
+    """IDs of every folder inside root (at any depth), and whether the cap cut it short."""
+    found: list = []
+    frontier = [root_id]
+    while frontier:
+        next_level = []
+        for start in range(0, len(frontier), PARENTS_PER_QUERY):
+            chunk = frontier[start:start + PARENTS_PER_QUERY]
+            parents = " or ".join(f"{_quote(p)} in parents" for p in chunk)
+            folders, _ = _list_all(
+                drive,
+                f"mimeType='{FOLDER_MIME_TYPE}' and trashed=false and ({parents})",
+                "id", MAX_SUBFOLDERS + 1, corpora="allDrives",
+            )
+            next_level.extend(f["id"] for f in folders)
+        new = [f for f in next_level if f not in found and f != root_id]
+        found.extend(new)
+        if len(found) >= MAX_SUBFOLDERS:
+            return found[:MAX_SUBFOLDERS], True
+        frontier = new
+    return found, False
+
+
+def list_docs(
+    query: str = "",
+    limit: int = 20,
+    folder: str = "",
+    modified_after: str = "",
+    modified_before: str = "",
+    recursive: bool = False,
+    include_office_files: bool = False,
+) -> dict:
+    """
+    Google Docs in Drive, newest change first, filtered by any of: text, folder, date.
+
+    Args:
+        query:           Words in the title or content (Drive full-text search)
+        limit:           Most results to return (up to 1000)
+        folder:          Only docs in this folder: its ID, its Drive link, or its name
+                         (a name must match exactly one folder; otherwise the candidates
+                         are listed in the error)
+        modified_after:  Only docs changed at or after this time (YYYY-MM-DD = 00:00 UTC)
+        modified_before: Only docs changed before this time
+        recursive:       With folder, include docs in its subfolders too
+        include_office_files: Also list Word files (.docx/.doc) and PDFs
+
+    Returns:
+        {"folder": {id, name, webViewLink} | None, "count", "truncated",
+         "files": [{id, name, mimeType, modifiedTime, createdTime, webViewLink, folder_id}],
+         "note"?}
+    """
+    if limit < 1:
+        raise ValueError("limit must be at least 1.")
+    if recursive and not folder:
+        raise ValueError("recursive=True needs a folder.")
+    limit = min(limit, MAX_LIST_LIMIT)
+    drive = _get_service("drive", "v3")
+
+    types = READABLE_MIME_TYPES if include_office_files else (GOOGLE_DOC_MIME_TYPE,)
+    clauses = ["trashed=false", "(" + " or ".join(f"mimeType='{t}'" for t in types) + ")"]
+    if query:
+        clauses.append(f"fullText contains {_quote(query)}")
+    if modified_after:
+        clauses.append(f"modifiedTime >= '{_rfc3339(modified_after, 'modified_after')}'")
+    if modified_before:
+        clauses.append(f"modifiedTime < '{_rfc3339(modified_before, 'modified_before')}'")
+
+    notes = []
+    found_folder = None
+    extra: dict = {"corpora": "allDrives"}
+    parent_groups: list = [None]
+    if folder:
+        found_folder = _resolve_folder(drive, folder)
+        if found_folder.get("driveId"):
+            extra = {"corpora": "drive", "driveId": found_folder["driveId"]}
+        folder_ids = [found_folder["id"]]
+        if recursive:
+            subfolders, capped = _subfolders(drive, found_folder["id"])
+            folder_ids += subfolders
+            if capped:
+                notes.append(
+                    f"Only the first {MAX_SUBFOLDERS} subfolders were searched; "
+                    "list a deeper folder on its own for the rest."
+                )
+        parent_groups = [
+            folder_ids[i:i + PARENTS_PER_QUERY] for i in range(0, len(folder_ids), PARENTS_PER_QUERY)
+        ]
+
+    # Full-text search cannot be ordered: Drive then returns results by relevance.
+    order = {} if query else {"orderBy": "modifiedTime desc"}
+    files: list = []
+    truncated = False
+    for group in parent_groups:
+        group_clauses = list(clauses)
+        if group:
+            group_clauses.append("(" + " or ".join(f"{_quote(p)} in parents" for p in group) + ")")
+        batch, more = _list_all(drive, " and ".join(group_clauses), LIST_FIELDS, limit, **extra, **order)
+        files.extend(batch)
+        truncated = truncated or more
+    if len(parent_groups) > 1 and not query:
+        files.sort(key=lambda f: f.get("modifiedTime", ""), reverse=True)
+    if len(files) > limit:
+        files, truncated = files[:limit], True
+
+    folder_ids_seen = set(sum((g for g in parent_groups if g), []))
+    for f in files:
+        parents = f.pop("parents", None) or []
+        here = [p for p in parents if p in folder_ids_seen] or parents
+        f["folder_id"] = here[0] if here else None
+    if truncated:
+        notes.append(f"More documents match than limit={limit}: raise limit or narrow the dates.")
+
+    result = {
+        "folder": _folder_summary(found_folder) if found_folder else None,
+        "count": len(files),
+        "truncated": truncated,
+        "files": files,
+    }
+    if notes:
+        result["note"] = " ".join(notes)
+    return result
+
+
+def find_folders(name: str, limit: int = 20) -> dict:
+    """
+    Drive folders called `name` (exact matches first; otherwise names containing it).
+
+    Returns:
+        {"count", "folders": [{id, name, webViewLink, modifiedTime, parent}]}
+        where parent is the name of the folder each one sits in (None if not visible).
+    """
+    if not name.strip():
+        raise ValueError("name is required.")
+    drive = _get_service("drive", "v3")
+    folders = _with_parent_names(drive, _folders_named(drive, name.strip(), min(max(limit, 1), 100)))
+    return {"count": len(folders), "folders": folders}

@@ -184,11 +184,36 @@ Returns:
 
 ---
 
-#### `docs_list(query, limit)`
-List Google Docs from Drive, optionally filtered by a search query. Word files and PDFs are not listed; pass their Drive file IDs to the other tools.
+#### `docs_list(query, limit, folder, modified_after, modified_before, recursive, include_office_files)`
+List Google Docs in Drive, newest change first, filtered by any mix of text, folder and date. Built for "go through every doc in folder X changed since Sunday".
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
+| `query` | string | `""` | Words in the title or content (full-text search; results then come by relevance, not date) |
+| `limit` | int | `20` | Maximum results (up to 1000) |
+| `folder` | string | `""` | Only docs in this folder: its ID, its Drive link, or its exact name. A name matching several folders is an error listing each with its parent folder |
+| `modified_after` | string | `""` | Changed at or after: `YYYY-MM-DD` (00:00 UTC) or a time such as `2026-11-29T09:00:00+01:00` |
+| `modified_before` | string | `""` | Changed before (same forms) |
+| `recursive` | bool | `false` | With `folder`, include its subfolders at any depth |
+| `include_office_files` | bool | `false` | Also list Word files (.docx/.doc) and PDFs, which `docs_get` can read |
+
+Returns `folder` (id, name, link, or null), `count`, `truncated` (true if more matched than `limit`) and `files`, each with `id`, `name`, `mimeType`, `modifiedTime`, `createdTime`, `webViewLink` and `folder_id`. Shared drives are included.
+
+```
+docs_list(folder="https://drive.google.com/drive/folders/1JH7...", modified_after="2026-11-29", limit=1000)
+docs_list(folder="Board papers", recursive=True, include_office_files=True)
+docs_list(query="board deck 2026", limit=5)
+```
+
+#### `docs_find_folders(name, limit)`
+Find Drive folders by name (exact matches first, otherwise names containing it), each with the name of the folder it sits in. Use it to get the ID for `docs_list`'s `folder` when a name is ambiguous.
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `name` | string | required | Folder name, or part of it |
+| `limit` | int | `20` | Maximum results (up to 100) |
+
+-------|------|---------|-------------|
 | `query` | string | `""` | Search terms (searches title and content) |
 | `limit` | int | `20` | Maximum results |
 
@@ -596,7 +621,7 @@ Returns `ok`, `converted`, `id` (the Google Doc to use from now on), `name`, `we
 - A PDF is converted by text recognition, so expect lost layout and some errors; check it with `docs_get`.
 - It needs the `drive` scope, which the auth setup already requests.
 
-Drive's own **File → Save as Google Docs** does the same by hand, and **File → Download → Microsoft Word (.docx)** converts back. `docs_list` only lists Google Docs, so pass a Word file's own Drive ID.
+Drive's own **File → Save as Google Docs** does the same by hand, and **File → Download → Microsoft Word (.docx)** converts back. `docs_list` lists Word files only with `include_office_files=True`; otherwise pass a Word file's own Drive ID.
 
 #### `docs_add_comment(doc_id, comment, anchor_text, occurrence, assignee_email)`
 Add a comment anchored to specific text in the document. It shows in the Docs UI as a normal inline highlight on that text. Text inside tables can be anchored too.

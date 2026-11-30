@@ -19,7 +19,7 @@ Tools:
   Format:   docs_format_paragraphs, docs_format_text
   Comments: docs_add_comment, docs_read_comments, docs_reply_to_comment,
             docs_resolve_comment, docs_delete_comment
-  Manage:   docs_list, docs_create, docs_copy
+  Manage:   docs_list, docs_find_folders, docs_create, docs_copy
 
 Auth (in priority order):
   1. GOOGLE_DOCS_MCP_TOKEN env var   — standalone token (auth_setup.py)
@@ -66,7 +66,9 @@ TOOLS, with their exact parameter names (name=value is the default):
   Reading
     docs_get(doc_id)                     Document structure: paragraphs + plain text
     docs_get_raw(doc_id, fields="")      Native Docs JSON: all tabs, elements, IDs, revisionId
-    docs_list(query="", limit=20)        Recent docs, optionally filtered
+    docs_list(query="", limit=20, folder="", modified_after="", modified_before="", recursive=False, include_office_files=False)
+                                         Docs newest first; filter by text, folder (ID/link/name), date
+    docs_find_folders(name, limit=20)    Folders by name, with their parent: get a folder ID
   Editing — each takes suggest=True to propose the change instead of making it
     docs_search_replace(doc_id, find, replace, occurrence=1, regex=False, suggest=False)
     docs_insert_after(doc_id, anchor, text, rich=True, suggest=False)
@@ -130,6 +132,13 @@ ADVANCED EDITS:
 FILLING IN A TEMPLATE: docs_copy the template, then edit the copy by its returned id (never the
 original). Edits apply to the copy only, so one template can serve any number of documents.
 
+WORKING THROUGH A FOLDER ("every doc in folder X changed since Sunday"):
+  Call docs_list with folder="X", modified_after="2026-11-29", limit=1000; add recursive=True for
+  subfolders and include_office_files=True for Word files/PDFs. folder takes an ID, a Drive
+  link or an exact name; if a name is ambiguous the error lists the candidates, or use
+  docs_find_folders first. Check "truncated" so no doc is missed, then process each id.
+  A bare date means 00:00 UTC; give a time with an offset to be exact in another time zone.
+
 TYPICAL WORKFLOW:
   1. docs_get — read the document
   2. docs_search_replace / docs_insert_after / etc. — make targeted edits
@@ -146,7 +155,7 @@ Drive comments on the whole file ("source": "drive"); comments saved inside a .d
 listed with "origin": "embedded" and are read-only. To edit a .docx or accept its tracked
 changes, make a Google Doc copy first with docs_convert_to_google_doc: it keeps tables and turns
 tracked changes into suggestions and Word comments into ordinary comments.
-docs_list does not list Word files or PDFs: use their Drive file IDs.
+docs_list lists Word files and PDFs only with include_office_files=True.
 
 All edits preserve version history. Use short, distinctive anchor text
 (a few unique words) for reliable text matching.
@@ -813,34 +822,60 @@ def docs_read_comments(doc_id: str, include_resolved: bool = False) -> str:
 
 
 @mcp.tool
-def docs_list(query: str = "", limit: int = 20) -> str:
+def docs_list(
+    query: str = "",
+    limit: int = 20,
+    folder: str = "",
+    modified_after: str = "",
+    modified_before: str = "",
+    recursive: bool = False,
+    include_office_files: bool = False,
+) -> str:
     """
-    List Google Docs from Drive, optionally filtered by a search query.
+    List Google Docs in Drive, newest change first. Filter by text, by folder, by date, or any mix.
+
+    For "process every doc in folder X changed since Sunday": pass folder="X" and
+    modified_after="<Sunday's date>", then work through the returned ids. If "truncated" is
+    true, more docs matched than limit: raise limit (up to 1000) so none are missed.
 
     Args:
-        query: Optional search terms (searches title and content)
-        limit: Maximum number of results (default 20)
+        query:           Words in the title or content (Drive full-text search; results
+                         then come in relevance order, not by date)
+        limit:           Most results to return (default 20, up to 1000)
+        folder:          Only docs in this folder: its ID, its Drive link, or its exact name.
+                         A name matching several folders is an error that lists them with
+                         their parent folder: pass the right one's ID (see docs_find_folders)
+        modified_after:  Only docs changed at or after this time: YYYY-MM-DD (00:00 UTC),
+                         or a time such as 2026-11-29T09:00:00Z or 2026-11-29T09:00:00+01:00
+        modified_before: Only docs changed before this time (same forms)
+        recursive:       With folder, also include docs in its subfolders, at any depth
+        include_office_files: Also list Word files (.docx/.doc) and PDFs, which docs_get can read
 
     Returns:
-        JSON array of {id, name, modifiedTime, webViewLink}
+        JSON with: folder (id, name, webViewLink, or null), count, truncated,
+        files [{id, name, mimeType, modifiedTime, createdTime, webViewLink, folder_id}], note?
     """
-    from googleapiclient.discovery import build
-    creds = docs_edit._load_creds()
-    drive = build("drive", "v3", credentials=creds)
+    return json.dumps(docs_edit.list_docs(
+        query, limit, folder, modified_after, modified_before, recursive, include_office_files,
+    ), indent=2)
 
-    q = 'mimeType="application/vnd.google-apps.document" and trashed=false'
-    if query:
-        q += f' and fullText contains "{query}"'
 
-    results = drive.files().list(
-        q=q,
-        pageSize=min(limit, 100),
-        fields="files(id, name, modifiedTime, webViewLink)",
-        orderBy="modifiedTime desc",
-    ).execute()
+@mcp.tool
+def docs_find_folders(name: str, limit: int = 20) -> str:
+    """
+    Find Drive folders by name, to get the ID to pass as docs_list's folder.
 
-    files = results.get("files", [])
-    return json.dumps(files, indent=2)
+    Exact name matches come first; if there are none, folders whose name contains it.
+    Each result names the folder it sits in, to tell same-named folders apart.
+
+    Args:
+        name:  Folder name, or part of it
+        limit: Most folders to return (default 20, up to 100)
+
+    Returns:
+        JSON with: count, folders [{id, name, webViewLink, modifiedTime, parent}]
+    """
+    return json.dumps(docs_edit.find_folders(name, limit), indent=2)
 
 
 @mcp.tool

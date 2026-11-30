@@ -283,5 +283,41 @@ class CopyToolTest(unittest.TestCase):
         self.assertEqual(result_json(result), reply)
 
 
+class ListToolsTest(unittest.TestCase):
+    def setUp(self):
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+
+    def test_every_filter_is_optional(self):
+        schema = schema_of(list_tools()["docs_list"])
+
+        self.assertEqual(schema.get("required", []), [])
+        self.assertEqual(
+            list(schema["properties"]),
+            ["query", "limit", "folder", "modified_after", "modified_before", "recursive", "include_office_files"],
+        )
+
+    def test_filters_reach_docs_edit_and_the_result_comes_back_as_json(self):
+        reply = {"folder": None, "count": 0, "truncated": False, "files": []}
+        with mock.patch.object(docs_edit, "list_docs", return_value=reply) as list_docs:
+            result = call_tool("docs_list", folder="Board papers", modified_after="2026-11-29", recursive=True)
+
+        list_docs.assert_called_once_with("", 20, "Board papers", "2026-11-29", "", True, False)
+        self.assertEqual(result_json(result), reply)
+
+    def test_an_ambiguous_folder_reaches_the_agent_as_an_error(self):
+        with mock.patch.object(docs_edit, "list_docs", side_effect=ValueError('2 folders match "Minutes"')):
+            with self.assertRaisesRegex(ToolError, "2 folders match"):
+                call_tool("docs_list", folder="Minutes")
+
+    def test_folders_can_be_found_by_name(self):
+        reply = {"count": 1, "folders": [{"id": "f1"}]}
+        with mock.patch.object(docs_edit, "find_folders", return_value=reply) as find:
+            result = call_tool("docs_find_folders", name="Minutes")
+
+        find.assert_called_once_with("Minutes", 20)
+        self.assertEqual(result_json(result), reply)
+
+
 if __name__ == "__main__":
     unittest.main()
