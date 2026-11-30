@@ -88,6 +88,49 @@ class NonGoogleDocTest(unittest.TestCase):
 
         self.drive.files().get_media().execute.assert_not_called()
 
+    def test_get_reads_markdown_and_text_files_as_stored(self):
+        for name, mime_type, kind in [
+            ("Notes.md", "text/markdown", "Markdown"),
+            ("Notes.markdown", "text/x-markdown", "Markdown"),
+            ("Notes.md", "application/octet-stream", "Markdown"),
+            ("Notes.txt", "text/plain", "text file"),
+        ]:
+            with self.subTest(name=name, mime_type=mime_type):
+                self._drive_file(name, mime_type)
+                self.drive.files().get_media().execute.return_value = (
+                    "\ufeff# Minutes\r\n\n- caf\u00e9 budget\r\n".encode("utf-8")
+                )
+
+                result = docs_edit.get(DOC_ID)
+
+                self.assertEqual(result["title"], name)
+                self.assertEqual(result["mime_type"], mime_type)
+                self.assertEqual(result["plain_text"], "# Minutes\n\n- caf\u00e9 budget\n")
+                self.assertEqual(result["paragraphs"], [])
+                self.assertIn(kind, result["warning"])
+                self.assertIn("read-only", result["warning"])
+                self.drive.files().get_media.assert_called_with(fileId=DOC_ID, supportsAllDrives=True)
+
+    def test_get_refuses_to_download_an_oversized_text_file(self):
+        self._drive_file("Huge.md", "text/markdown", size=docs_edit.MAX_TEXT_DOWNLOAD_BYTES + 1)
+
+        with self.assertRaisesRegex(RuntimeError, "too large"):
+            docs_edit.get(DOC_ID)
+
+        self.drive.files().get_media().execute.assert_not_called()
+
+    def test_an_untyped_file_that_is_not_text_is_still_refused(self):
+        self._drive_file("photo.heic", "application/octet-stream")
+
+        with self.assertRaises(docs_edit.NotAGoogleDocError):
+            docs_edit.get(DOC_ID)
+
+    def test_editing_a_markdown_file_explains_it_can_only_be_read(self):
+        self._drive_file("Notes.md", "text/markdown")
+
+        with self.assertRaisesRegex(docs_edit.NotAGoogleDocError, "Markdown file, not a Google Doc.*docs_get can read"):
+            docs_edit.append(DOC_ID, "more")
+
     def test_get_explains_other_file_types(self):
         self._drive_file(
             "Contract.docx",

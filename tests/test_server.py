@@ -294,15 +294,19 @@ class ListToolsTest(unittest.TestCase):
         self.assertEqual(schema.get("required", []), [])
         self.assertEqual(
             list(schema["properties"]),
-            ["query", "limit", "folder", "modified_after", "modified_before", "recursive", "include_office_files"],
+            ["query", "limit", "folder", "modified_after", "modified_before", "recursive",
+             "include_office_files", "include_text_files"],
         )
 
     def test_filters_reach_docs_edit_and_the_result_comes_back_as_json(self):
         reply = {"folder": None, "count": 0, "truncated": False, "files": []}
         with mock.patch.object(docs_edit, "list_docs", return_value=reply) as list_docs:
-            result = call_tool("docs_list", folder="Board papers", modified_after="2026-11-29", recursive=True)
+            result = call_tool(
+                "docs_list", folder="Board papers", modified_after="2026-11-29", recursive=True,
+                include_text_files=True,
+            )
 
-        list_docs.assert_called_once_with("", 20, "Board papers", "2026-11-29", "", True, False)
+        list_docs.assert_called_once_with("", 20, "Board papers", "2026-11-29", "", True, False, True)
         self.assertEqual(result_json(result), reply)
 
     def test_an_ambiguous_folder_reaches_the_agent_as_an_error(self):

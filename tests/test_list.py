@@ -245,6 +245,52 @@ class ListDocsTest(DocsTestCase):
         for mime_type in docs_edit.READABLE_MIME_TYPES:
             self.assertIn(f"mimeType='{mime_type}'", q)
 
+    def test_text_files_are_included_on_request(self):
+        drive = self.fake(lambda q, t: ([], None))
+
+        docs_edit.list_docs(include_text_files=True)
+
+        q = drive.list_calls[0]["q"]
+        for mime_type in ("text/plain", "text/markdown", "text/x-markdown", "application/octet-stream"):
+            self.assertIn(f"mimeType='{mime_type}'", q)
+        self.assertIn(f"mimeType='{docs_edit.GOOGLE_DOC_MIME_TYPE}'", q)
+
+    def test_untyped_files_are_kept_only_when_their_name_says_markdown_or_text(self):
+        def file(name, mime_type):
+            return {**doc(name, "2026-11-30T00:00:00Z"), "name": name, "mimeType": mime_type}
+
+        listed = [
+            file("a.md", "application/octet-stream"),
+            file("b.MARKDOWN", "application/octet-stream"),
+            file("photo.heic", "application/octet-stream"),
+            file("c.txt", "application/octet-stream"),
+            file("notes", "text/markdown"),
+            file("Plan", docs_edit.GOOGLE_DOC_MIME_TYPE),
+        ]
+        self.fake(lambda q, t: (listed, None))
+
+        result = docs_edit.list_docs(include_text_files=True)
+
+        self.assertEqual([f["name"] for f in result["files"]], ["a.md", "b.MARKDOWN", "c.txt", "notes", "Plan"])
+
+    def test_text_files_are_not_listed_unless_asked_for(self):
+        drive = self.fake(lambda q, t: ([], None))
+
+        docs_edit.list_docs()
+
+        self.assertNotIn("text/", drive.list_calls[0]["q"])
+        self.assertNotIn("octet-stream", drive.list_calls[0]["q"])
+
+    def test_skipping_untyped_files_reads_a_bounded_number_of_pages(self):
+        junk = [{**doc("x", "1"), "name": "x.bin", "mimeType": "application/octet-stream"}]
+        drive = self.fake(lambda q, t: (junk, "more"))
+
+        result = docs_edit.list_docs(include_text_files=True)
+
+        self.assertEqual(len(drive.list_calls), docs_edit.MAX_FILTERED_PAGES)
+        self.assertEqual(result["files"], [])
+        self.assertTrue(result["truncated"])
+
 
 class FindFoldersTest(DocsTestCase):
     def test_folders_come_back_with_the_name_of_their_parent(self):

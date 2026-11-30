@@ -10,7 +10,7 @@ Indexing note: when the MCP reads document content before planning index-based e
 
 Structural editing note: `docs_get_raw` and `docs_advanced_edit` provide general access to document structures supported by Google's API: headers, footers, images, sections, tabs, tables, rows/columns and more. The tools include guidance for finding elements and constructing the corresponding API requests. Text inside tables can also be read and edited with the usual anchor tools.
 
-Non-Docs note: the Docs API treats a Drive file that is not a Google Doc in two ways. A PDF is refused with a bare 400 `Request contains an invalid argument`, and `docs_get` then downloads it (up to 20 MB) and returns its extracted text with a read-only `warning`. A `.docx` is read without complaint (Docs converts it on the fly) but every write, edits and comments alike, is refused with `The document must not be an Office file`. Either way the MCP asks Drive what the file is: the edit tools fail with a message naming the file and its type, and the comment tools fall back to Drive comments on the file (see [Comments](#comments)).
+Non-Docs note: the Docs API treats a Drive file that is not a Google Doc in two ways. A PDF is refused with a bare 400 `Request contains an invalid argument`, and `docs_get` then downloads it (up to 20 MB) and returns its extracted text with a read-only `warning`. A Markdown (`.md`, `.markdown`) or plain-text (`.txt`) file is handled the same way: `docs_get` downloads it (up to 5 MB) and returns its text exactly as stored, read-only. A `.docx` is read without complaint (Docs converts it on the fly) but every write, edits and comments alike, is refused with `The document must not be an Office file`. Either way the MCP asks Drive what the file is: the edit tools fail with a message naming the file and its type, and the comment tools fall back to Drive comments on the file (see [Comments](#comments)).
 
 ## Why
 
@@ -184,7 +184,7 @@ Returns:
 
 ---
 
-#### `docs_list(query, limit, folder, modified_after, modified_before, recursive, include_office_files)`
+#### `docs_list(query, limit, folder, modified_after, modified_before, recursive, include_office_files, include_text_files)`
 List Google Docs in Drive, newest change first, filtered by any mix of text, folder and date. Built for "go through every doc in folder X changed since Sunday".
 
 | Param | Type | Default | Description |
@@ -196,6 +196,7 @@ List Google Docs in Drive, newest change first, filtered by any mix of text, fol
 | `modified_before` | string | `""` | Changed before (same forms) |
 | `recursive` | bool | `false` | With `folder`, include its subfolders at any depth |
 | `include_office_files` | bool | `false` | Also list Word files (.docx/.doc) and PDFs, which `docs_get` can read |
+| `include_text_files` | bool | `false` | Also list Markdown (.md, .markdown) and plain-text (.txt) files, which `docs_get` can read |
 
 Returns `folder` (id, name, link, or null), `count`, `truncated` (true if more matched than `limit`) and `files`, each with `id`, `name`, `mimeType`, `modifiedTime`, `createdTime`, `webViewLink` and `folder_id`. Shared drives are included.
 

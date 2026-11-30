@@ -221,6 +221,12 @@ SUGGESTIONS_VIEW_MODE = "SUGGESTIONS_INLINE"
 GOOGLE_DOC_MIME_TYPE = "application/vnd.google-apps.document"
 PDF_MIME_TYPE = "application/pdf"
 MAX_PDF_DOWNLOAD_BYTES = 20 * 1024 * 1024
+MAX_TEXT_DOWNLOAD_BYTES = 5 * 1024 * 1024
+# Markdown and plain text: read-only, downloaded as they are.
+TEXT_MIME_TYPES = ("text/plain", "text/markdown", "text/x-markdown")
+TEXT_EXTENSIONS = (".md", ".markdown", ".txt")
+# Some uploaders store .md files as generic binary; their extension says what they are.
+UNTYPED_MIME_TYPE = "application/octet-stream"
 # How messages name the Drive files the Docs API will not edit; anything else is named by its MIME type.
 FILE_TYPE_NAMES = {
     PDF_MIME_TYPE: "a PDF",
@@ -229,6 +235,22 @@ FILE_TYPE_NAMES = {
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "an Excel spreadsheet (.xlsx)",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": "a PowerPoint file (.pptx)",
 }
+
+
+def is_text_file(name: str, mime_type: str) -> bool:
+    """A Markdown or plain-text file, judged by its type or, when Drive does not know it, its name."""
+    if mime_type in TEXT_MIME_TYPES:
+        return True
+    return mime_type == UNTYPED_MIME_TYPE and name.lower().endswith(TEXT_EXTENSIONS)
+
+
+def _text_kind(name: str, mime_type: str) -> str:
+    lower = name.lower()
+    if lower.endswith((".md", ".markdown")):
+        return "a Markdown file"
+    if lower.endswith(".txt") or mime_type == "text/plain":
+        return "a text file"
+    return "a Markdown file"
 
 
 class NotAGoogleDocError(RuntimeError):
@@ -245,6 +267,12 @@ class NotAGoogleDocError(RuntimeError):
                 f'"{name}" is {self.kind}, not a Google Doc, so it cannot be edited with these tools. '
                 "docs_get can read its text, and the comment tools can add and read Drive "
                 "comments on it. docs_convert_to_google_doc can make an approximate, editable copy."
+            )
+        elif is_text_file(name, mime_type):
+            self.kind = _text_kind(name, mime_type)
+            message = (
+                f'"{name}" is {self.kind}, not a Google Doc, so it cannot be edited with these tools. '
+                "docs_get can read its text, and the comment tools can add and read Drive comments on it."
             )
         else:
             message = (
@@ -344,6 +372,33 @@ def _read_pdf(pdf: NotAGoogleDocError) -> dict:
         "page_count": len(pages),
         "paragraphs": [],
         "plain_text": plain_text,
+    }
+
+
+def _read_text_file(file: NotAGoogleDocError) -> dict:
+    """Download a Markdown or plain-text file from Drive and return its text in get()'s shape."""
+    if file.size and file.size > MAX_TEXT_DOWNLOAD_BYTES:
+        raise RuntimeError(
+            f'"{file.name}" is {file.kind}, not a Google Doc, and is too large to read '
+            f"({file.size // (1024 * 1024)} MB; limit {MAX_TEXT_DOWNLOAD_BYTES // (1024 * 1024)} MB)."
+        )
+    data = _get_service("drive", "v3").files().get_media(
+        fileId=file.doc_id,
+        supportsAllDrives=True,
+    ).execute()
+    if isinstance(data, str):
+        plain_text = data
+    else:
+        plain_text = data.decode("utf-8-sig", errors="replace")
+    return {
+        "title": file.name,
+        "mime_type": file.mime_type,
+        "warning": (
+            f"This file is {file.kind}, not a Google Doc. Its text is shown exactly as stored "
+            "(Markdown is not rendered) and is read-only: the docs_* editing tools cannot change it."
+        ),
+        "paragraphs": [],
+        "plain_text": plain_text.replace("\r\n", "\n"),
     }
 
 
@@ -968,14 +1023,18 @@ def get(doc_id: str) -> dict:
 
     A PDF stored in Drive is returned as extracted, read-only text in the same
     shape, with no paragraphs plus "mime_type", "page_count" and a "warning".
+    A Markdown (.md, .markdown) or plain-text (.txt) file comes back the same way,
+    its text exactly as stored.
     """
     service = _get_service("docs", "v1")
     try:
         doc = _get_document(service, doc_id)
     except NotAGoogleDocError as e:
-        if e.mime_type != PDF_MIME_TYPE:
-            raise
-        return _read_pdf(e)
+        if e.mime_type == PDF_MIME_TYPE:
+            return _read_pdf(e)
+        if is_text_file(e.name, e.mime_type):
+            return _read_text_file(e)
+        raise
     paragraphs = _extract_paragraphs(doc)
     items = []
     suggestion_ids: list[str] = []
@@ -2942,6 +3001,7 @@ READABLE_MIME_TYPES = (GOOGLE_DOC_MIME_TYPE, DOCX_MIME_TYPE, "application/msword
 LIST_FIELDS = "id,name,mimeType,modifiedTime,createdTime,webViewLink,parents"
 MAX_LIST_LIMIT = 1000
 MAX_SUBFOLDERS = 500
+MAX_FILTERED_PAGES = 20  # pages read while skipping untyped files that are not text
 PARENTS_PER_QUERY = 40  # keeps each Drive query well under its length limit
 _DRIVE_ID = re.compile(r"^[A-Za-z0-9_-]{15,}$")
 _FOLDER_URL_ID = re.compile(r"(?:/folders/|[?&]id=)([A-Za-z0-9_-]+)")
@@ -2982,26 +3042,34 @@ def _folder_summary(folder: dict) -> dict:
     }
 
 
-def _list_all(drive, q: str, fields: str, limit: int, **extra) -> tuple[list, bool]:
-    """Every file matching q, up to limit; and whether more were left out."""
+def _list_all(drive, q: str, fields: str, limit: int, keep=None, **extra) -> tuple[list, bool]:
+    """
+    Every file matching q (and the `keep` test, if given), up to limit; and whether more
+    were left out. With `keep`, at most MAX_FILTERED_PAGES pages are read.
+    """
     files: list = []
     page_token = None
+    pages = 0
     while True:
+        pages += 1
         response = drive.files().list(
             q=q,
-            pageSize=min(max(limit - len(files), 1), 100),
+            pageSize=100 if keep else min(max(limit - len(files), 1), 100),
             fields=f"nextPageToken,files({fields})",
             supportsAllDrives=True,
             includeItemsFromAllDrives=True,
             pageToken=page_token,
             **extra,
         ).execute()
-        files.extend(response.get("files", []))
+        batch = response.get("files", [])
+        files.extend(f for f in batch if keep is None or keep(f))
         page_token = response.get("nextPageToken")
         if len(files) >= limit:
             return files[:limit], bool(page_token) or len(files) > limit
         if not page_token:
             return files, False
+        if keep and pages >= MAX_FILTERED_PAGES:
+            return files, True
 
 
 def _folders_named(drive, name: str, limit: int) -> list:
@@ -3110,6 +3178,7 @@ def list_docs(
     modified_before: str = "",
     recursive: bool = False,
     include_office_files: bool = False,
+    include_text_files: bool = False,
 ) -> dict:
     """
     Google Docs in Drive, newest change first, filtered by any of: text, folder, date.
@@ -3124,6 +3193,7 @@ def list_docs(
         modified_before: Only docs changed before this time
         recursive:       With folder, include docs in its subfolders too
         include_office_files: Also list Word files (.docx/.doc) and PDFs
+        include_text_files:   Also list Markdown (.md, .markdown) and plain-text (.txt) files
 
     Returns:
         {"folder": {id, name, webViewLink} | None, "count", "truncated",
@@ -3138,6 +3208,12 @@ def list_docs(
     drive = _get_service("drive", "v3")
 
     types = READABLE_MIME_TYPES if include_office_files else (GOOGLE_DOC_MIME_TYPE,)
+    keep = None
+    if include_text_files:
+        types += TEXT_MIME_TYPES + (UNTYPED_MIME_TYPE,)
+
+        def keep(f: dict) -> bool:
+            return f.get("mimeType") != UNTYPED_MIME_TYPE or is_text_file(f.get("name", ""), UNTYPED_MIME_TYPE)
     clauses = ["trashed=false", "(" + " or ".join(f"mimeType='{t}'" for t in types) + ")"]
     if query:
         clauses.append(f"fullText contains {_quote(query)}")
@@ -3175,7 +3251,7 @@ def list_docs(
         group_clauses = list(clauses)
         if group:
             group_clauses.append("(" + " or ".join(f"{_quote(p)} in parents" for p in group) + ")")
-        batch, more = _list_all(drive, " and ".join(group_clauses), LIST_FIELDS, limit, **extra, **order)
+        batch, more = _list_all(drive, " and ".join(group_clauses), LIST_FIELDS, limit, keep, **extra, **order)
         files.extend(batch)
         truncated = truncated or more
     if len(parent_groups) > 1 and not query:

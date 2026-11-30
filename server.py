@@ -66,7 +66,7 @@ TOOLS, with their exact parameter names (name=value is the default):
   Reading
     docs_get(doc_id)                     Document structure: paragraphs + plain text
     docs_get_raw(doc_id, fields="")      Native Docs JSON: all tabs, elements, IDs, revisionId
-    docs_list(query="", limit=20, folder="", modified_after="", modified_before="", recursive=False, include_office_files=False)
+    docs_list(query="", limit=20, folder="", modified_after="", modified_before="", recursive=False, include_office_files=False, include_text_files=False)
                                          Docs newest first; filter by text, folder (ID/link/name), date
     docs_find_folders(name, limit=20)    Folders by name, with their parent: get a folder ID
   Editing — each takes suggest=True to propose the change instead of making it
@@ -134,7 +134,8 @@ original). Edits apply to the copy only, so one template can serve any number of
 
 WORKING THROUGH A FOLDER ("every doc in folder X changed since Sunday"):
   Call docs_list with folder="X", modified_after="2026-11-29", limit=1000; add recursive=True for
-  subfolders and include_office_files=True for Word files/PDFs. folder takes an ID, a Drive
+  subfolders, include_office_files=True for Word files/PDFs and include_text_files=True for
+  .md/.markdown/.txt files. folder takes an ID, a Drive
   link or an exact name; if a name is ambiguous the error lists the candidates, or use
   docs_find_folders first. Check "truncated" so no doc is missed, then process each id.
   A bare date means 00:00 UTC; give a time with an offset to be exact in another time zone.
@@ -156,6 +157,8 @@ listed with "origin": "embedded" and are read-only. To edit a .docx or accept it
 changes, make a Google Doc copy first with docs_convert_to_google_doc: it keeps tables and turns
 tracked changes into suggestions and Word comments into ordinary comments.
 docs_list lists Word files and PDFs only with include_office_files=True.
+Markdown (.md, .markdown) and plain-text (.txt) files: docs_get reads their text exactly as
+stored (read-only); docs_list lists them only with include_text_files=True.
 
 All edits preserve version history. Use short, distinctive anchor text
 (a few unique words) for reliable text matching.
@@ -181,7 +184,8 @@ def docs_get(doc_id: str) -> str:
 
     A .docx stored in Drive reads the same way (but cannot be edited). A PDF is
     readable too: its extracted text comes back in plain_text with a "warning"
-    that it is a read-only PDF, not a Google Doc.
+    that it is a read-only PDF, not a Google Doc. A Markdown (.md, .markdown) or
+    plain-text (.txt) file comes back the same way, its text exactly as stored.
 
     Args:
         doc_id: Google Doc ID (from the URL: /document/d/{DOC_ID}/edit) or a
@@ -830,6 +834,7 @@ def docs_list(
     modified_before: str = "",
     recursive: bool = False,
     include_office_files: bool = False,
+    include_text_files: bool = False,
 ) -> str:
     """
     List Google Docs in Drive, newest change first. Filter by text, by folder, by date, or any mix.
@@ -850,13 +855,16 @@ def docs_list(
         modified_before: Only docs changed before this time (same forms)
         recursive:       With folder, also include docs in its subfolders, at any depth
         include_office_files: Also list Word files (.docx/.doc) and PDFs, which docs_get can read
+        include_text_files:   Also list Markdown (.md, .markdown) and plain-text (.txt) files,
+                              which docs_get can read (read-only)
 
     Returns:
         JSON with: folder (id, name, webViewLink, or null), count, truncated,
         files [{id, name, mimeType, modifiedTime, createdTime, webViewLink, folder_id}], note?
     """
     return json.dumps(docs_edit.list_docs(
-        query, limit, folder, modified_after, modified_before, recursive, include_office_files,
+        query, limit, folder, modified_after, modified_before, recursive,
+        include_office_files, include_text_files,
     ), indent=2)
 
 
